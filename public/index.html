@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>실시간 날씨 대시보드</title>
+<style>
+  :root {
+    --bg:#f4f6fa; --card:#fff; --text:#1a2233; --muted:#6b7589; --line:#e4e8f0;
+    --accent:#3b6cf6; --temp:#f06a3b; --rain:#4aa3e8; --sel:#3b6cf6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1420; --card:#181f2e; --text:#e8ecf4; --muted:#8b96ad; --line:#263049; --accent:#6c93ff; --temp:#ff8a5c; --rain:#5cb6f5; --sel:#6c93ff; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Segoe UI",sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; padding:16px 24px; }
+  h1 { font-size:20px; margin:0; }
+  .controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; color:var(--muted); }
+  input, select, button { font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--text); }
+  button { cursor:pointer; } button:hover { border-color:var(--accent); }
+  .search { position:relative; }
+  .suggest { position:absolute; top:100%; left:0; right:0; z-index:5; background:var(--card); border:1px solid var(--line); border-radius:8px; margin-top:4px; overflow:hidden; min-width:220px; }
+  .suggest div { padding:8px 10px; cursor:pointer; font-size:13px; color:var(--text); }
+  .suggest div:hover { background:var(--bg); }
+  main { padding:0 24px 32px; max-width:1200px; margin:0 auto; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:12px; margin-bottom:16px; }
+  .card { background:var(--card); border:2px solid transparent; border-radius:14px; padding:14px 16px; cursor:pointer; position:relative; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  .card.sel { border-color:var(--sel); }
+  .card .x { position:absolute; top:6px; right:8px; border:none; background:none; color:var(--muted); padding:2px 6px; }
+  .card .name { font-weight:600; } .card .sub { font-size:12px; color:var(--muted); }
+  .card .row { display:flex; align-items:center; justify-content:space-between; margin-top:8px; }
+  .card .t { font-size:34px; font-weight:300; }
+  .card img { width:52px; height:52px; }
+  .card .meta { font-size:12px; color:var(--muted); display:flex; gap:10px; flex-wrap:wrap; }
+  .panel { background:var(--card); border-radius:14px; padding:18px 20px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  .panel h2 { font-size:15px; margin:0 0 12px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:10px; }
+  .stat { background:var(--bg); border-radius:10px; padding:10px 12px; }
+  .stat b { display:block; font-size:18px; font-weight:600; margin-top:2px; } .stat span { font-size:12px; color:var(--muted); }
+  .aqi { display:inline-block; padding:2px 10px; border-radius:99px; color:#fff; font-size:13px; font-weight:600; }
+  svg text { fill:var(--muted); font-size:11px; }
+  .legend { font-size:12px; color:var(--muted); display:flex; gap:14px; margin-bottom:6px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; }
+  .days { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; }
+  .day { background:var(--bg); border-radius:10px; padding:12px; display:flex; gap:10px; align-items:center; }
+  .day img { width:48px; height:48px; } .day .d { font-weight:600; } .day .s { font-size:12px; color:var(--muted); }
+  .err { color:#d33; font-size:13px; } .empty { color:var(--muted); padding:40px; text-align:center; }
+  .skeleton { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🌤 실시간 날씨 대시보드</h1>
+  <div class="controls">
+    <div class="search">
+      <input id="q" placeholder="도시 추가 (예: Busan)" autocomplete="off">
+      <div id="suggest" class="suggest" hidden></div>
+    </div>
+    <label>갱신 <select id="interval">
+      <option value="60">1분</option><option value="300" selected>5분</option><option value="900">15분</option><option value="0">끔</option>
+    </select></label>
+    <span id="status">–</span>
+    <button id="refresh">새로고침</button>
+  </div>
+</header>
+<main>
+  <div id="grid" class="grid"></div>
+  <div id="detail"></div>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const DEFAULT_CITIES = ['Seoul', 'Busan', 'Tokyo', 'New York', 'London'];
+const AQI = [null, ['좋음','#2eaa5b'], ['보통','#c9a400'], ['민감군 나쁨','#e8832a'], ['나쁨','#d9433a'], ['매우 나쁨','#8f3fb5'], ['위험','#7a1f2b']];
+
+let cities = JSON.parse(localStorage.getItem('cities') || 'null') || DEFAULT_CITIES;
+let selected = localStorage.getItem('selected') || cities[0];
+let data = {};   // query -> API response or {error}
+let timer = null, lastUpdate = null;
+
+const save = () => { localStorage.setItem('cities', JSON.stringify(cities)); localStorage.setItem('selected', selected); };
+const icon = u => 'https:' + u.replace('64x64', '128x128');
+
+async function load(q) {
+  try {
+    const r = await fetch('/api/weather?q=' + encodeURIComponent(q));
+    const j = await r.json();
+    data[q] = r.ok ? j : { error: j.error?.message || '오류 ' + r.status };
+  } catch (e) { data[q] = { error: e.message }; }
+}
+
+async function refresh() {
+  $('#status').textContent = '갱신 중…';
+  await Promise.all(cities.map(load));
+  lastUpdate = new Date();
+  render();
+  $('#status').textContent = '마지막 갱신 ' + lastUpdate.toLocaleTimeString('ko-KR');
+}
+
+function schedule() {
+  clearInterval(timer);
+  const s = +$('#interval').value;
+  if (s) timer = setInterval(refresh, s * 1000);
+}
+
+function render() {
+  if (!cities.length) { $('#grid').innerHTML = ''; $('#detail').innerHTML = '<div class="empty">도시를 추가하세요</div>'; return; }
+  if (!cities.includes(selected)) selected = cities[0];
+  $('#grid').innerHTML = cities.map(q => {
+    const d = data[q];
+    const sel = q === selected ? ' sel' : '';
+    const x = `<button class="x" data-rm="${esc(q)}" title="삭제">✕</button>`;
+    if (!d) return `<div class="card${sel}" data-q="${esc(q)}">${x}<div class="name">${esc(q)}</div><div class="skeleton">불러오는 중…</div></div>`;
+    if (d.error) return `<div class="card${sel}" data-q="${esc(q)}">${x}<div class="name">${esc(q)}</div><div class="err">${esc(d.error)}</div></div>`;
+    const c = d.current, l = d.location;
+    return `<div class="card${sel}" data-q="${esc(q)}">${x}
+      <div class="name">${esc(l.name)}</div><div class="sub">${esc(l.country)} · ${esc(l.localtime.slice(11))}</div>
+      <div class="row"><div class="t">${Math.round(c.temp_c)}°</div><img src="${icon(c.condition.icon)}" alt=""></div>
+      <div class="sub">${esc(c.condition.text)}</div>
+      <div class="meta"><span>💧${c.humidity}%</span><span>💨${Math.round(c.wind_kph)}km/h</span></div></div>`;
+  }).join('');
+  renderDetail();
+}
+
+function hourlySeries(d) {
+  const now = d.location.localtime_epoch;
+  const hrs = d.forecast.forecastday.flatMap(f => f.hour).filter(h => h.time_epoch >= now - 3600).slice(0, 24);
+  return hrs;
+}
+
+function chart(hrs) {
+  const W = 800, H = 220, L = 34, R = 34, T = 14, B = 26;
+  const iw = W - L - R, ih = H - T - B;
+  const temps = hrs.map(h => h.temp_c);
+  const lo = Math.floor(Math.min(...temps) - 1), hi = Math.ceil(Math.max(...temps) + 1);
+  const x = i => L + (iw * i) / (hrs.length - 1);
+  const y = t => T + ih * (1 - (t - lo) / (hi - lo));
+  const bw = iw / hrs.length * 0.6;
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="시간별 기온과 강수확률">`;
+  for (let k = 0; k <= 4; k++) {
+    const t = lo + (hi - lo) * k / 4, yy = y(t);
+    s += `<line x1="${L}" x2="${W-R}" y1="${yy}" y2="${yy}" stroke="var(--line)"/><text x="${L-6}" y="${yy+4}" text-anchor="end">${Math.round(t)}°</text>`;
+    s += `<text x="${W-R+6}" y="${yy+4}">${k*25}%</text>`;
+  }
+  hrs.forEach((h, i) => {
+    const bh = ih * h.chance_of_rain / 100;
+    s += `<rect x="${x(i)-bw/2}" y="${T+ih-bh}" width="${bw}" height="${bh}" fill="var(--rain)" opacity=".35"><title>${esc(h.time.slice(11))} 강수확률 ${h.chance_of_rain}%</title></rect>`;
+    if (i % 3 === 0) s += `<text x="${x(i)}" y="${H-8}" text-anchor="middle">${esc(h.time.slice(11,13))}시</text>`;
+  });
+  s += `<polyline fill="none" stroke="var(--temp)" stroke-width="2.5" stroke-linejoin="round" points="${hrs.map((h,i)=>`${x(i)},${y(h.temp_c)}`).join(' ')}"/>`;
+  hrs.forEach((h, i) => { s += `<circle cx="${x(i)}" cy="${y(h.temp_c)}" r="3.5" fill="var(--temp)"><title>${esc(h.time.slice(11))} ${h.temp_c}°C</title></circle>`; });
+  return s + '</svg>';
+}
+
+function renderDetail() {
+  const d = data[selected];
+  if (!d || d.error) { $('#detail').innerHTML = ''; return; }
+  const c = d.current, l = d.location, aq = c.air_quality || {};
+  const idx = aq['us-epa-index'], a = AQI[idx];
+  const stat = (k, v) => `<div class="stat"><span>${k}</span><b>${esc(v)}</b></div>`;
+  const hrs = hourlySeries(d);
+  $('#detail').innerHTML = `
+    <div class="panel"><h2>${esc(l.name)}, ${esc(l.region ? l.region + ', ' : '')}${esc(l.country)} — 현재</h2>
+      <div class="stats">
+        ${stat('기온', c.temp_c + '°C')}${stat('체감', c.feelslike_c + '°C')}${stat('습도', c.humidity + '%')}
+        ${stat('바람', c.wind_kph + ' km/h ' + c.wind_dir)}${stat('기압', c.pressure_mb + ' hPa')}
+        ${stat('UV', c.uv)}${stat('가시거리', c.vis_km + ' km')}${stat('구름', c.cloud + '%')}
+      </div></div>
+    <div class="panel"><h2>대기질 ${a ? `<span class="aqi" style="background:${a[1]}">${a[0]}</span>` : ''}</h2>
+      <div class="stats">
+        ${stat('PM2.5', aq.pm2_5 != null ? aq.pm2_5.toFixed(1) + ' µg/m³' : '–')}${stat('PM10', aq.pm10 != null ? aq.pm10.toFixed(1) + ' µg/m³' : '–')}
+        ${stat('오존 O₃', aq.o3 != null ? aq.o3.toFixed(1) : '–')}${stat('NO₂', aq.no2 != null ? aq.no2.toFixed(1) : '–')}
+        ${stat('SO₂', aq.so2 != null ? aq.so2.toFixed(1) : '–')}${stat('CO', aq.co != null ? aq.co.toFixed(0) : '–')}
+      </div></div>
+    <div class="panel"><h2>향후 24시간</h2>
+      <div class="legend"><span><i style="background:var(--temp)"></i>기온(°C)</span><span><i style="background:var(--rain);opacity:.5"></i>강수확률(%)</span></div>
+      ${hrs.length > 1 ? chart(hrs) : '<div class="empty">데이터 없음</div>'}</div>
+    <div class="panel"><h2>3일 예보</h2><div class="days">
+      ${d.forecast.forecastday.map(f => `<div class="day"><img src="${icon(f.day.condition.icon)}" alt="">
+        <div><div class="d">${esc(f.date.slice(5))}</div><div>${Math.round(f.day.mintemp_c)}° / ${Math.round(f.day.maxtemp_c)}°</div>
+        <div class="s">${esc(f.day.condition.text)} · ☔${f.day.daily_chance_of_rain}%</div></div></div>`).join('')}
+    </div></div>`;
+}
+
+// events
+$('#grid').addEventListener('click', e => {
+  const rm = e.target.closest('[data-rm]');
+  if (rm) { cities = cities.filter(c => c !== rm.dataset.rm); delete data[rm.dataset.rm]; save(); return render(); }
+  const card = e.target.closest('[data-q]');
+  if (card) { selected = card.dataset.q; save(); render(); }
+});
+$('#refresh').onclick = refresh;
+$('#interval').onchange = schedule;
+
+let sTimer;
+$('#q').addEventListener('input', e => {
+  clearTimeout(sTimer);
+  const v = e.target.value.trim(), box = $('#suggest');
+  if (v.length < 2) return box.hidden = true;
+  sTimer = setTimeout(async () => {
+    try {
+      const r = await (await fetch('/api/search?q=' + encodeURIComponent(v))).json();
+      if (!Array.isArray(r) || !r.length) return box.hidden = true;
+      box.innerHTML = r.slice(0, 6).map(c => `<div data-add="${esc(c.id ? 'id:' + c.id : c.name)}" data-label="${esc(c.name)}">${esc(c.name)}, ${esc(c.country)}</div>`).join('');
+      box.hidden = false;
+    } catch { box.hidden = true; }
+  }, 300);
+});
+$('#suggest').addEventListener('click', async e => {
+  const el = e.target.closest('[data-add]'); if (!el) return;
+  const q = el.dataset.add;
+  $('#suggest').hidden = true; $('#q').value = '';
+  if (!cities.includes(q)) { cities.push(q); }
+  selected = q; save(); render(); await load(q); render();
+});
+document.addEventListener('click', e => { if (!e.target.closest('.search')) $('#suggest').hidden = true; });
+
+render(); refresh(); schedule();
+</script>
+</body>
+</html>
