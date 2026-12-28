@@ -3,6 +3,8 @@
 [WeatherAPI](https://www.weatherapi.com/)를 연동한 실시간 날씨 대시보드입니다.
 Node.js 프록시 서버가 API 키를 숨기고, 프론트엔드는 빌드 없이 순수 HTML/JS로 동작합니다.
 
+![대시보드 스크린샷](docs/screenshot.png)
+
 ## 기능
 
 - **다중 도시**: 도시를 검색(자동완성)해 추가/삭제, 목록은 브라우저(localStorage)에 저장
